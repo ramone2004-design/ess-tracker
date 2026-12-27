@@ -79,3 +79,22 @@ export function calcGoals({ sex, age, cm, kg, act, aim }) {
   const p = Math.round(kg * 1.8 / 5) * 5, f = Math.round(kcal * .3 / 9 / 5) * 5;
   return { kcal, p, f, c: Math.max(0, Math.round((kcal - p * 4 - f * 9) / 4 / 5) * 5) };
 }
+
+// ---------- Wiegen: Einträge {day, kg, kfa?}, aufsteigend nach Tag ----------
+// Fehlertext oder null
+export function checkBody(kg, kfa) {
+  if (!(kg >= 20 && kg <= 400)) return 'Trag dein Gewicht in Kilogramm ein, zum Beispiel 82,5.';
+  if (kfa != null && !(kfa >= 2 && kfa <= 75)) return 'Trag den Körperfettanteil in Prozent ein, zum Beispiel 18,5.';
+  return null;
+}
+export const bodyMass = w => w?.kfa == null ? null : { fat: w.kg * w.kfa / 100, lean: w.kg * (1 - w.kfa / 100) };
+export const lastBefore = (ws, day, key = 'kg') => ws.findLast(w => w.day < day && w[key] != null) ?? null;
+// Mittel der letzten 7 Tage und der 7 Tage davor
+export function weekTrend(ws, day, key) {
+  const mean = (a, b) => { const v = ws.filter(w => w.day >= a && w.day <= b && w[key] != null).map(w => w[key]); return v.length ? v.reduce((s, x) => s + x, 0) / v.length : null; };
+  return { now: mean(addDays(day, -6), day), before: mean(addDays(day, -13), addDays(day, -7)) };
+}
+export function signed(v, digits = 1) {
+  const r = Math.round(v * 10 ** digits) / 10 ** digits;
+  return r === 0 ? '±0' : (r > 0 ? '+' : '−') + fmt(Math.abs(r), digits);
+}

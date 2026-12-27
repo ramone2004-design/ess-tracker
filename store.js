@@ -39,7 +39,7 @@ export function checkBackup(b) {
   const day = /^\d{4}-\d\d-\d\d$/, n = x => x && typeof x === 'object';
   if (!b.foods.every(f => n(f) && typeof f.id === 'string' && typeof f.name === 'string' && n(f.n))
     || !b.entries.every(e => n(e) && typeof e.id === 'string' && day.test(e.day) && typeof e.name === 'string' && Number.isFinite(e.amount) && n(e.n))
-    || !b.weights.every(w => n(w) && day.test(w.day) && Number.isFinite(w.kg))) return 'Die Sicherungsdatei ist beschädigt.';
+    || !b.weights.every(w => n(w) && day.test(w.day) && Number.isFinite(w.kg) && (w.kfa == null || Number.isFinite(w.kfa)))) return 'Die Sicherungsdatei ist beschädigt.';
   return null;
 }
 // Ersetzt alles in einem Schritt: klappt etwas nicht, bleibt der alte Stand vollständig erhalten.

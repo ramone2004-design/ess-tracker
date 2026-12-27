@@ -4,7 +4,7 @@ import * as F from './foods.js';
 import * as DB from './store.js';
 import { startCamera, readImage } from './scanner.js';
 
-const VERSION = '1.0';
+const VERSION = '1.1';
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const { fmt, fmtIn, parseNum, MEALS } = C;
@@ -16,7 +16,7 @@ const PIECES = [[/^Hühnerei (roh|gekocht)$/, 'Ei', 58], [/^Banane roh/, 'Banane
   [/^Tomate roh/, 'Tomate', 80], [/^Karotte\/Möhre, roh/, 'Möhre', 80], [/^Kartoffel .*(roh|gekocht)$/, 'Kartoffel', 90], [/brötchen/i, 'Brötchen', 60], [/^[^,]*brot(?! )/i, 'Scheibe', 45],
   [/öl$/, 'Esslöffel', 10], [/^Butter (gesalzen|mild|Süß|Sauer)/i, 'für ein Brot', 10], [/^(Gouda|Edamer|Emmentaler|Tilsiter)/, 'Scheibe', 25]];
 
-const S = { tab: 'heute', day: C.dayOf(), goals: null, foods: new Map(), bls: null, meal: C.mealNow(), pick: false, seg: 'zuletzt', range: 7, draft: null };
+const S = { tab: 'heute', day: C.dayOf(), goals: null, foods: new Map(), bls: null, meal: C.mealNow(), pick: false, seg: 'zuletzt', range: 7, draft: null, weigh: false };
 const shown = new Map();          // Treffer, die gerade irgendwo in einer Liste stehen
 let cur = null, edit = null;      // cur: {food, entry} im Mengen-Fenster; edit: {food, msg, then} im Formular
 
@@ -55,23 +55,58 @@ async function loadBls() {
 const per = f => `${fmt(f.n.kcal)} kcal je 100 ${f.unit}`;
 const lastAmount = f => f.last ?? f.portion ?? 100;
 
+// ---------- Wiegen ----------
+const weights = async () => (await DB.all('weights')).sort((a, b) => a.day < b.day ? -1 : 1);
+const pct = v => fmt(v, 1) + ' %';
+function weighBox(ws) {
+  if (S.day > C.dayOf()) return '';
+  const w = ws.find(x => x.day === S.day);
+  if (w && S.weigh !== S.day) {
+    const k = C.lastBefore(ws, S.day), f = C.lastBefore(ws, S.day, 'kfa'), since = p => p.day === C.addDays(S.day, -1) ? 'zum Vortag' : 'seit ' + shortDay(p.day);
+    const parts = [k && `${C.signed(w.kg - k.kg)} kg ${since(k)}`, f && w.kfa != null && `${C.signed(w.kfa - f.kfa)} Prozentpunkte KFA${k && f.day === k.day ? '' : ' ' + since(f)}`].filter(Boolean);
+    return `<div class="weigh"><div><b>${fmt(w.kg, 1)} kg${w.kfa != null ? ` · ${pct(w.kfa)} KFA` : ''}</b><small>${parts.join(', ') || 'Erste Messung'}</small></div><button data-act="weigh">Ändern</button></div>`;
+  }
+  const last = C.lastBefore(ws, S.day), lf = C.lastBefore(ws, S.day, 'kfa'), hint = [last && `${fmt(last.kg, 1)} kg`, lf && `${pct(lf.kfa)} KFA`].filter(Boolean).join(' · ');
+  return `<form class="weigh" data-form="weigh"><label>Gewicht (kg)<input id="wk" inputmode="decimal" autocomplete="off" value="${fmtIn(w?.kg)}" placeholder="z. B. 82,5"></label><label>KFA (%)<input id="wf" inputmode="decimal" autocomplete="off" value="${fmtIn(w?.kfa)}" placeholder="freiwillig"></label><button class="main">Speichern</button>${hint ? `<small>Zuletzt: ${hint}</small>` : ''}${w ? '<button type="button" class="plain red" data-act="delweigh">Messung löschen</button>' : ''}<p id="wErr" class="warn" role="alert" hidden></p></form>`;
+}
+async function saveWeigh() {
+  const day = S.day, err = (t, id) => { $('wErr').textContent = t; $('wErr').hidden = false; $(id).focus(); }, raw = $('wf').value.trim(), kg = parseNum($('wk').value), kfa = parseNum(raw);
+  if (raw && kfa == null) return err('Trag den Körperfettanteil in Prozent ein, zum Beispiel 18,5.', 'wf');
+  const bad = C.checkBody(kg, kfa); if (bad) return err(bad, C.checkBody(kg, null) ? 'wk' : 'wf');
+  const old = (await weights()).find(w => w.day === day);
+  await DB.put('weights', { day, kg, kfa }); S.weigh = false; await render(true);
+  toast(kfa == null ? `${fmt(kg, 1)} kg gespeichert` : `${fmt(kg, 1)} kg und ${pct(kfa)} KFA gespeichert`, () => old ? DB.put('weights', old) : DB.del('weights', day));
+}
+
 // ---------- Heute ----------
+// Bohrkern: jede Mahlzeit ist eine Schicht, unten das Frühstück. Volle Höhe = Tagesziel, ohne Ziel = alles Gegessene.
+function core(by, total, goal) {
+  const H = 196, max = Math.max(goal ?? 0, total) || 1, eaten = by.filter(m => m.s.kcal > 0);
+  let sum = 0;
+  const layers = eaten.map((m, i) => {
+    const h = m.s.kcal / max * H; sum += m.s.kcal;
+    const y = H - sum / max * H, a = Math.min(5, h / 2) * (i % 2 ? -1 : 1), top = y < 1 ? 'M0 -4H104' : `M0 ${y + a / 2}C22 ${y - a} 40 ${y - a} 58 ${y}S88 ${y + a} 104 ${y - a / 3}`;
+    return `<path class="${m.id}" d="${top}V${H + 4}H0z"><title>${m.name}: ${fmt(m.s.kcal)} kcal</title></path>`;
+  }).reverse().join('');
+  const over = goal && total > goal ? `<line x1="0" x2="104" y1="${H - goal / max * H}" y2="${H - goal / max * H}"/>` : '';
+  const label = (goal ? `${fmt(total)} von ${fmt(goal)} kcal` : `${fmt(total)} kcal`) + eaten.map(m => `, ${m.name} ${fmt(m.s.kcal)}`).join('');
+  return `<svg class="core" viewBox="0 0 104 ${H}" role="img" aria-label="${label}"><g>${layers}</g>${over}</svg>`;
+}
 async function viewToday() {
   const es = (await DB.entriesBetween(S.day, S.day)).sort((a, b) => a.ts - b.ts), t = C.sumEntries(es), g = S.goals;
   const by = MEALS.map(m => ({ ...m, es: es.filter(e => e.meal === m.id) })).map(m => ({ ...m, s: C.sumEntries(m.es) }));
-  const left = g ? Math.round(g.kcal) - Math.round(t.kcal) : 0, scale = g ? Math.max(g.kcal, t.kcal) : 1;
-  const ios = navigator.standalone === false;
+  const left = g ? Math.round(g.kcal) - Math.round(t.kcal) : 0;
+  const ios = navigator.standalone === false, ws = await weights();
   return `
   <div class="day">
     <nav><button class="ar" data-act="day" data-n="-1" aria-label="Tag zurück">‹</button><button data-act="today"${S.day === C.dayOf() ? ' disabled style="opacity:1"' : ''}>${esc(dayName(S.day))}</button><button class="ar" data-act="day" data-n="1" aria-label="Tag vor">›</button></nav>
-    ${g ? `<div class="num">${fmt(Math.abs(left))}</div><p>${left >= 0 ? 'kcal übrig' : 'kcal über dem Ziel'}</p>
-      <div class="meter" role="img" aria-label="${fmt(t.kcal)} von ${fmt(g.kcal)} kcal">${by.filter(m => m.s.kcal > 0).map(m => `<i style="width:${m.s.kcal / scale * 100}%" title="${m.name}: ${fmt(m.s.kcal)} kcal"></i>`).join('')}</div>
-      <p>${fmt(t.kcal)} von ${fmt(g.kcal)} kcal gegessen</p>`
-      : `<div class="num">${fmt(t.kcal)}</div><p>kcal gegessen</p><p style="margin-top:14px"><button class="btnday" data-act="tab" data-v="mehr">Tagesziel festlegen</button></p>`}
+    <div class="top"><div>${g ? `<div class="num">${fmt(Math.abs(left))}</div><p>${left >= 0 ? 'kcal übrig' : 'kcal über dem Ziel'}</p><p class="of">${fmt(t.kcal)} von ${fmt(g.kcal)} kcal gegessen</p>`
+      : `<div class="num">${fmt(t.kcal)}</div><p>kcal gegessen</p><button class="btnday" data-act="tab" data-v="mehr">Tagesziel festlegen</button>`}</div>${core(by, t.kcal, g?.kcal)}</div>
   </div>
+  ${weighBox(ws)}
   <div class="macro">${MACROS.map(([k, name]) => `<div><b>${name}</b><u>${g?.[k] ? `<i style="width:${Math.min(100, t[k] / g[k] * 100)}%"></i>` : ''}</u><span>${t.missing[k] ? 'mind. ' : ''}${fmt(t[k])}${g?.[k] ? ' / ' + fmt(g[k]) : ''} g</span></div>`).join('')}</div>
   ${ios ? '<div class="pad" style="padding-bottom:0"><p class="note"><b>Zuerst auf den Startbildschirm legen:</b> in Safari auf Teilen tippen, dann „Zum Home-Bildschirm“. Trage erst dort ein, denn Safari und das Symbol speichern getrennt.</p></div>' : ''}
-  ${by.map(m => `<section class="meal" style="margin:0;padding-top:14px;border-top:0"><header><h2>${m.name}</h2><span>${m.es.length ? fmt(m.s.kcal) + ' kcal' : ''}</span><button data-act="add" data-meal="${m.id}" aria-label="${m.name}: hinzufügen">+</button></header>
+  ${by.map(m => `<section class="meal ${m.id}"><header><i aria-hidden="true"></i><h2>${m.name}</h2><span>${m.es.length ? fmt(m.s.kcal) + ' kcal' : ''}</span><button data-act="add" data-meal="${m.id}" aria-label="${m.name}: hinzufügen">+</button></header>
     <ul>${m.es.map(e => `<li><button class="it" data-act="entry" data-id="${esc(e.id)}"><span>${esc(e.name)}<small>${fmt(e.amount, 1)} ${esc(e.unit)}${e.brand ? ' · ' + esc(e.brand) : ''}</small></span><span>${fmt(e.n.kcal * e.amount / 100)}</span></button></li>`).join('')}</ul></section>`).join('')}`;
 }
 
@@ -85,12 +120,15 @@ async function viewHistory() {
   const map = Map.groupBy ? Map.groupBy(es, e => e.day) : es.reduce((m, e) => m.set(e.day, [...(m.get(e.day) ?? []), e]), new Map());
   const rows = days.map(d => ({ d, s: map.has(d) ? C.sumEntries(map.get(d)) : null }));
   const full = rows.filter(r => r.s && r.d !== end), avg = k => full.length ? full.reduce((a, r) => a + r.s[k], 0) / full.length : null;
-  const ws = (await DB.all('weights')).sort((a, b) => a.day < b.day ? -1 : 1), wIn = ws.filter(w => w.day >= days[0] && w.day <= end), today = ws.find(w => w.day === end);
+  const ws = await weights(), wIn = ws.filter(w => w.day >= days[0] && w.day <= end), wOf = d => wIn.find(w => w.day === d), hasF = wIn.some(w => w.kfa != null);
+  const tk = C.weekTrend(ws, end, 'kg'), tf = C.weekTrend(ws, end, 'kfa'), mass = C.bodyMass(ws.findLast(w => w.kfa != null));
+  const week = (t, u, d) => `${t.now == null ? '–' : fmt(t.now, 1) + ' ' + u}</b>${d}${t.now != null && t.before != null ? `<small>${C.signed(t.now - t.before)} zur Vorwoche</small>` : ''}`;
   const g = S.goals;
   charts = [
     { id: 'chK', kind: 'bar', days, unit: 'kcal', goal: g?.kcal, v: rows.map(r => r.s && r.s.kcal) },
     { id: 'chP', kind: 'bar', days, unit: 'g', goal: g?.p, v: rows.map(r => r.s && r.s.p) },
-    { id: 'chW', kind: 'line', days, unit: 'kg', digits: 1, v: days.map(d => wIn.find(w => w.day === d)?.kg ?? null) },
+    { id: 'chW', kind: 'line', days, unit: 'kg', digits: 1, v: days.map(d => wOf(d)?.kg ?? null) },
+    { id: 'chF', kind: 'line', days, unit: '%', digits: 1, v: days.map(d => wOf(d)?.kfa ?? null) },
   ];
   const chart = (id, title) => `<div class="chart" id="${id}"><h3>${title}</h3><p class="read mute"></p><svg role="img" aria-label="${title}, Werte stehen in der Tabelle darunter"></svg></div>`;
   return `<div class="pad"><h1>Verlauf</h1>
@@ -98,11 +136,13 @@ async function viewHistory() {
     <div class="tiles"><div><b>${fmt(avg('kcal'))}</b>kcal am Tag</div><div><b>${avg('p') == null ? '–' : fmt(avg('p')) + ' g'}</b>Eiweiß am Tag</div><div><b>${full.length}</b>${full.length === 1 ? 'Tag' : 'Tage'} mit Einträgen</div></div>
     <small>Durchschnitt nur über Tage mit Einträgen, ohne heute.</small>
     ${es.length ? chart('chK', 'Kalorien') + chart('chP', 'Eiweiß') : '<p class="note" style="margin-top:18px">In diesem Zeitraum steht noch nichts. Sobald du etwas einträgst, siehst du hier deine Tage.</p>'}
-    <section class="next"><h2>Gewicht</h2>
-      <form data-form="weight" class="row" style="margin-top:12px"><input id="kg" inputmode="decimal" autocomplete="off" placeholder="Heute in kg" aria-label="Gewicht heute in Kilogramm" value="${fmtIn(today?.kg)}"><button class="main" style="flex:none">Speichern</button></form>
-      ${wIn.length ? chart('chW', 'Verlauf in kg') : ''}</section>
-    ${es.length || wIn.length ? `<details style="margin-top:18px"><summary>Als Tabelle</summary><table><thead><tr><th>Tag</th><th>kcal</th><th>Eiweiß</th><th>Gewicht</th></tr></thead><tbody>
-      ${rows.map((r, i) => r.s || charts[2].v[i] ? `<tr><td>${shortDay(r.d)}</td><td>${r.s ? fmt(r.s.kcal) : '–'}</td><td>${r.s ? fmt(r.s.p) + ' g' : '–'}</td><td>${fmt(charts[2].v[i], 1)}</td></tr>` : '').reverse().join('')}</tbody></table></details>` : ''}</div>`;
+    <section class="next"><h2>Gewicht und KFA</h2>
+      ${ws.length ? `<div class="tiles two"><div><b>${week(tk, 'kg', 'Schnitt der letzten 7 Tage')}</div><div><b>${week(tf, '%', 'KFA im gleichen Schnitt')}</div></div>
+      ${mass ? `<p style="margin-top:12px">Letzte Messung mit KFA: ${fmt(mass.fat, 1)} kg Fett, ${fmt(mass.lean, 1)} kg fettfreie Masse.</p>` : ''}
+      ${wIn.length ? chart('chW', 'Gewicht in kg') : '<p class="note" style="margin-top:14px">In diesem Zeitraum hast du dich nicht gewogen.</p>'}${hasF ? chart('chF', 'Körperfettanteil in Prozent') : ''}`
+      : '<p class="note" style="margin-top:12px">Trag morgens auf „Heute“ dein Gewicht ein, dann siehst du hier die Entwicklung.</p>'}</section>
+    ${es.length || wIn.length ? `<details style="margin-top:18px"><summary>Als Tabelle</summary><table><thead><tr><th>Tag</th><th>kcal</th><th>Eiweiß</th><th>kg</th><th>KFA</th></tr></thead><tbody>
+      ${rows.map((r, i) => r.s || wOf(r.d) ? `<tr><td>${shortDay(r.d)}</td><td>${r.s ? fmt(r.s.kcal) : '–'}</td><td>${r.s ? fmt(r.s.p) + ' g' : '–'}</td><td>${fmt(wOf(r.d)?.kg, 1)}</td><td>${wOf(r.d)?.kfa == null ? '–' : pct(wOf(r.d).kfa)}</td></tr>` : '').reverse().join('')}</tbody></table></details>` : ''}</div>`;
 }
 function drawChart(ch, sel) {
   const box = $(ch.id); if (!box) return;
@@ -110,7 +150,7 @@ function drawChart(ch, sel) {
   if (!W) return;
   const known = ch.v.filter(v => v != null); if (!known.length) return;
   let lo = 0, hi = niceMax(Math.max(...known, ch.goal ?? 0));
-  if (ch.kind === 'line') { lo = Math.floor(Math.min(...known) - 1); hi = Math.ceil(Math.max(...known) + 1); }
+  if (ch.kind === 'line') { lo = Math.max(0, Math.floor(Math.min(...known) - 1)); hi = Math.ceil(Math.max(...known) + 1); }
   const step = (W - L) / n, x = i => L + step * (i + .5), y = v => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
   if (sel == null) sel = ch.v.findLastIndex(v => v != null);
   const ticks = [lo, (lo + hi) / 2, hi], every = Math.ceil(n / 7);
@@ -136,14 +176,14 @@ async function viewMore() {
   const own = [...S.foods.values()].filter(f => f.src === 'own' || f.src === 'recipe').length;
   const inp = (id, label, v, ph = '') => `<label>${label}<input id="${id}" inputmode="decimal" autocomplete="off" value="${fmtIn(v)}" placeholder="${ph}"></label>`;
   return `<div class="pad"><h1>Mehr</h1>
-  <section style="margin-top:20px"><h2>Tagesziel</h2>
+  <section><h2>Tagesziel</h2>
     <form data-form="goals" class="stack" style="margin-top:12px"><div class="g2">${inp('gk', 'Kalorien (kcal)', g.kcal)}${inp('gp', 'Eiweiß (g)', g.p, 'freiwillig')}${inp('gc', 'Kohlenhydrate (g)', g.c, 'freiwillig')}${inp('gf', 'Fett (g)', g.f, 'freiwillig')}</div>
       <button class="main">Ziel speichern</button></form>
     <details><summary>Richtwert ausrechnen</summary>
       <form data-form="calc" class="stack"><div class="g2">
         <label>Geschlecht<select id="cs"><option value="m">Mann</option><option value="w">Frau</option></select></label>${inp('ca', 'Alter')}${inp('ch', 'Größe (cm)')}${inp('cw', 'Gewicht (kg)')}
-        <label>Alltag und Sport<select id="cx"><option value="1.4">sitzend, wenig Sport</option><option value="1.6" selected>teils auf den Beinen, 2–3× Sport</option><option value="1.75">viel auf den Beinen, 3–5× Sport</option><option value="1.95">körperliche Arbeit und viel Sport</option></select></label>
-        <label>Vorhaben<select id="cz"><option value="halt">Gewicht halten</option><option value="ab">abnehmen</option><option value="auf">zunehmen</option></select></label></div>
+        <label style="grid-column:1/-1">Alltag und Sport<select id="cx"><option value="1.4">sitzend, wenig Sport</option><option value="1.6" selected>teils auf den Beinen, 2–3× Sport</option><option value="1.75">viel auf den Beinen, 3–5× Sport</option><option value="1.95">körperliche Arbeit und viel Sport</option></select></label>
+        <label style="grid-column:1/-1">Vorhaben<select id="cz"><option value="halt">Gewicht halten</option><option value="ab">abnehmen</option><option value="auf">zunehmen</option></select></label></div>
         <button>Ausrechnen</button><small>Schätzung nach der Mifflin-St.-Jeor-Formel, für gesunde Erwachsene. Bei Krankheit oder in der Schwangerschaft bitte ärztlich klären.</small></form></details></section>
   <section><h2>Deine Lebensmittel</h2><p class="mute" style="margin:6px 0 12px">${own ? `${own} selbst angelegt` : 'Noch nichts selbst angelegt'}</p>
     <div class="row wrap"><button data-act="newfood">Lebensmittel anlegen</button><button data-act="newrecipe">Gericht anlegen</button></div></section>
@@ -160,7 +200,7 @@ async function render(keep) {
   const my = ++gen, html = await ({ heute: viewToday, verlauf: viewHistory, mehr: viewMore })[S.tab]();
   if (my !== gen) return;
   $('view').innerHTML = html;
-  if (!keep) scrollTo(0, 0);
+  if (!keep) { scrollTo(0, 0); document.querySelector('.core')?.classList.add('new'); }
   for (const b of document.querySelectorAll('#tabs [data-v]')) b.dataset.v === S.tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current');
   if (S.tab === 'verlauf') charts.forEach(c => drawChart(c));
 }
@@ -381,11 +421,13 @@ async function loadState() { S.foods = new Map((await DB.all('foods')).map(f => 
 // ---------- Bedienung ----------
 const byId = id => S.foods.get(id) ?? shown.get(id);
 const ACT = {
-  tab: b => { S.tab = b.dataset.v; if (S.tab === 'heute') S.day = C.dayOf(); return render(); },
-  day: b => { S.day = C.addDays(S.day, +b.dataset.n); return render(true); },
-  today: () => { S.day = C.dayOf(); return render(true); },
+  tab: b => { S.weigh = false; S.tab = b.dataset.v; if (S.tab === 'heute') S.day = C.dayOf(); return render(); },
+  day: b => { S.weigh = false; S.day = C.addDays(S.day, +b.dataset.n); return render(true); },
+  today: () => { S.weigh = false; S.day = C.dayOf(); return render(true); },
   add: b => { S.meal = b.dataset.meal; S.pick = false; openAdd(); },
   scan: b => { if (b.closest('#tabs')) { S.pick = false; S.meal = C.mealNow(); if (S.tab !== 'heute') S.day = C.dayOf(); } return openScan(); },
+  weigh: async () => { S.weigh = S.day; await render(true); $('wk').select(); },
+  delweigh: async () => { const old = (await weights()).find(w => w.day === S.day); await DB.del('weights', S.day); S.weigh = false; await render(true); toast('Messung gelöscht', () => DB.put('weights', old)); },
   close: b => b.closest('dialog').close(),
   seg: b => { S.seg = b.dataset.v; results(); },
   range: b => { S.range = +b.dataset.n; return render(true); },
@@ -412,7 +454,7 @@ const FORM = {
   q: () => { $('q').blur(); const c = C.normCode($('q').value); return c ? lookup(c) : online(); },
   code: () => { const c = C.normCode($('codeIn').value); if (c) return lookup(c); say('Diese Nummer stimmt nicht. Ein Barcode hat 8 oder 13 Ziffern, prüfe sie bitte noch einmal.'); },
   amount: saveAmount, edit: saveEdit, recipe: saveRecipe,
-  weight: async () => { const raw = $('kg').value.trim(), kg = parseNum(raw); if (!raw) { await DB.del('weights', C.dayOf()); return render(true); } if (!(kg >= 20 && kg <= 400)) return toast('Trag dein Gewicht in Kilogramm ein, zum Beispiel 82,5.'); await DB.put('weights', { day: C.dayOf(), kg }); toast('Gewicht gespeichert'); return render(true); },
+  weigh: saveWeigh,
   goals: async () => { const g = { kcal: parseNum($('gk').value), p: parseNum($('gp').value), c: parseNum($('gc').value), f: parseNum($('gf').value) }; if (!(g.kcal >= 500 && g.kcal <= 10000)) return toast('Trag dein Kalorienziel ein, zum Beispiel 2300.'); await DB.setKv('goals', g); S.goals = g; toast('Ziel gespeichert'); S.tab = 'heute'; return render(); },
   calc: () => {
     const v = { sex: $('cs').value, age: parseNum($('ca').value), cm: parseNum($('ch').value), kg: parseNum($('cw').value), act: +$('cx').value, aim: $('cz').value };
@@ -447,4 +489,9 @@ try { await DB.open(); await loadState(); await render(); } catch (e) {
   console.error(e);
   $('view').innerHTML = '<div class="pad stack"><h1>Speicher nicht verfügbar</h1><p>Die App kann auf diesem Gerät nichts speichern. Das passiert zum Beispiel im privaten Modus. Öffne sie in einem normalen Fenster.</p></div>';
 }
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator) {
+  // Neue Fassung geladen: gleich neu öffnen, aber nie mitten in einer Eingabe
+  const had = navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !document.querySelector('dialog[open]') && ![...document.querySelectorAll('main input')].some(i => i.value !== i.defaultValue)) location.reload(); });
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}

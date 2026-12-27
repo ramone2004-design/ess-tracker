@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Ess-Tracker</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="description" content="Essen eintragen per Barcode oder Suche, Kalorien und Nährwerte im Blick.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https://world.openfoodfacts.org https://search.openfoodfacts.org; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#ffc629" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#2b2205" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Ess-Tracker">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="view" aria-live="off"></main>
+<nav id="tabs" aria-label="Bereiche">
+  <button data-act="tab" data-v="heute">Heute</button>
+  <button data-act="scan" class="scan"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5v14M6.5 5v14M9 5v14M13 5v14M15.5 5v14M18 5v14M21 5v14"/></svg>Scannen</button>
+  <button data-act="tab" data-v="verlauf">Verlauf</button>
+  <button data-act="tab" data-v="mehr">Mehr</button>
+</nav>
+
+<dialog id="dAdd" class="full" aria-label="Lebensmittel suchen"></dialog>
+<dialog id="dRecipe" class="full" aria-label="Gericht"></dialog>
+<dialog id="dScan" class="full cam" aria-label="Barcode scannen">
+  <header><h2>Barcode scannen</h2><button data-act="close" class="x" aria-label="Schließen">×</button></header>
+  <div class="finder"><video id="video" playsinline muted></video><i aria-hidden="true"></i></div>
+  <p id="scanMsg" role="status"></p>
+  <div class="row">
+    <button data-act="torch" id="torch" hidden>Licht an</button>
+    <label class="btn">Foto wählen<input type="file" id="photo" accept="image/*" hidden></label>
+  </div>
+  <form data-form="code" class="row"><input id="codeIn" inputmode="numeric" autocomplete="off" placeholder="Nummer eintippen" aria-label="Barcode-Nummer"><button class="main">Suchen</button></form>
+</dialog>
+<dialog id="dFood" class="sheet" aria-label="Menge eintragen"></dialog>
+<dialog id="dEdit" class="full" aria-label="Lebensmittel bearbeiten"></dialog>
+<dialog id="dAsk" class="sheet" role="alertdialog"></dialog>
+<div id="toast" role="status" popover="manual"></div>
+<noscript>Diese App braucht JavaScript.</noscript>
+<script type="module" src="app.js"></script>
+</body>
+</html>
